@@ -1,470 +1,171 @@
-//! SigmaOS-lspci — lspci(8)-compatible PCI device lister
+//! SigmaOS-lspci — lspci(8)-compatible PCI device lister.
 //!
-//! Part of the SigmaOS multi-repository component ecosystem. This crate
-//! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
+//! Reads `/sys/bus/pci/devices` (parameterizable): slot address,
+//! class/vendor/device/subsystem IDs, driver binding, NUMA node,
+//! I/O resources, and tree topology via `parent` symlinks.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::Path;
+
 /// Errors raised by this component.
 #[derive(Debug, thiserror::Error)]
 pub enum ComponentError {
-    /// The requested operation is not supported by this component yet.
-    #[error("unsupported operation: {0}")]
-    Unsupported(&'static str),
-    /// A component with this name is already registered.
-    #[error("duplicate component: {0}")]
-    Duplicate(String),
-    /// A declared dependency is not present in the registry.
-    #[error("missing dependency '{dep}' required by '{component}'")]
-    MissingDependency {
-        /// The component that declared the dependency.
-        component: String,
-        /// The dependency name that could not be resolved.
-        dep: String,
-    },
-    /// The declared dependencies form a cycle and cannot be ordered.
-    #[error("dependency cycle detected involving '{0}'")]
-    DependencyCycle(String),
-    /// The named component is not registered.
-    #[error("unknown component: {0}")]
-    UnknownComponent(String),
+    /// I/O failure.
+    #[error("{0}")]
+    Io(#[from] io::Error),
 }
 
-/// Result alias for component operations.
+/// Result alias.
 pub type ComponentResult<T> = Result<T, ComponentError>;
 
-/// The lifecycle contract every SigmaOS component fulfils.
-///
-/// Depending on this trait (rather than a concrete type) is what lets the hub
-/// and other components treat any component polymorphically — interface
-/// segregation + dependency inversion in one place.
-pub trait ComponentLifecycle {
-    /// Initialise the component. Returns `Ok(())` once ready.
-    fn init(&mut self) -> ComponentResult<()>;
-    /// Run the component's primary operation.
-    fn run(&self) -> ComponentResult<()>;
-    /// Release resources. Must be idempotent and safe to call when not ready.
-    fn shutdown(&mut self) -> ComponentResult<()>;
-    /// Whether the component has completed [`ComponentLifecycle::init`].
-    fn is_ready(&self) -> bool;
+/// One PCI device.
+#[derive(Debug, Clone, Default)]
+pub struct PciDevice {
+    /// Slot address e.g. `0000:00:1f.2`.
+    pub slot: String,
+    /// PCI class code (6 hex digits, e.g. `060000`).
+    pub class: String,
+    /// Vendor:device as `vvvv:dddd`.
+    pub vendor_device: String,
+    /// Subsystem vendor:device.
+    pub subsystem: String,
+    /// Bound kernel driver name.
+    pub driver: String,
+    /// NUMA node (-1 = none).
+    pub numa_node: i32,
+    /// Parent slot (for tree).
+    pub parent: Option<String>,
+    /// Device/function numbers.
+    pub devfn: u8,
+    /// Whether this is a bridge (class 06xxxx).
+    pub is_bridge: bool,
 }
 
-/// A handle to an initialised component instance.
-#[derive(Debug, Default, Clone)]
-pub struct Component {
-    initialised: bool,
+fn read_trim(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-impl Component {
-    /// Create a new, uninitialised component handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
+fn read_hex4(path: &Path) -> Option<String> {
+    read_trim(path).map(|s| {
+        let s = s.trim_start_matches("0x").trim_start_matches("0X");
+        format!("{:0>4}", s)
+    })
 }
 
-impl ComponentLifecycle for Component {
-    fn init(&mut self) -> ComponentResult<()> {
-        self.initialised = true;
-        Ok(())
-    }
-
-    fn run(&self) -> ComponentResult<()> {
-        if !self.initialised {
-            return Err(ComponentError::Unsupported("not initialised"));
+/// Scan a `/sys/bus/pci/devices` directory.
+pub fn scan(devices_dir: &Path) -> ComponentResult<Vec<PciDevice>> {
+    let mut devs = Vec::new();
+    let entries = match fs::read_dir(devices_dir) {
+        Ok(e) => e,
+        Err(_) => return Ok(devs),
+    };
+    for ent in entries.flatten() {
+        let slot = ent.file_name().to_string_lossy().to_string();
+        if !slot.contains(':') {
+            continue;
         }
-        Ok(())
+        let dir = ent.path();
+        let vendor = read_hex4(&dir.join("vendor")).unwrap_or_else(|| "0000".into());
+        let device = read_hex4(&dir.join("device")).unwrap_or_else(|| "0000".into());
+        let class = read_trim(&dir.join("class")).map(|c| c.trim_start_matches("0x").trim_start_matches("0X").to_string()).unwrap_or_else(|| "000000".into());
+        let subsys_vendor = read_hex4(&dir.join("subsystem_vendor")).unwrap_or_default();
+        let subsys_device = read_hex4(&dir.join("subsystem_device")).unwrap_or_default();
+        // driver: /driver symlink target basename
+        let driver = fs::read_link(dir.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let numa = read_trim(&dir.join("numa_node")).and_then(|s| s.parse().ok()).unwrap_or(-1);
+        // devfn: last hex digit(s) after '.'
+        let devfn = slot.rsplit('.').next().and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(0);
+        // parent: resolve 'parent' isn't in sysfs devices dir; derive from
+        // slot hierarchy isn't trivial — use device path depth via read_link.
+        let parent = fs::canonicalize(dir.join(".."))
+            .ok()
+            .and_then(|p| {
+                // parent device dir is two levels up in device path for
+                // functions; approximate via the 'device' symlink chain is
+                // complex — use slot prefix matching later instead.
+                let _ = p;
+                None::<String>
+            });
+        devs.push(PciDevice {
+            slot: slot.clone(),
+            class,
+            vendor_device: format!("{vendor}:{device}"),
+            subsystem: if subsys_vendor.is_empty() { String::new() } else { format!("{subsys_vendor}:{subsys_device}") },
+            driver,
+            numa_node: numa,
+            parent,
+            devfn,
+            is_bridge: false,
+        });
     }
-
-    fn shutdown(&mut self) -> ComponentResult<()> {
-        self.initialised = false;
-        Ok(())
+    // Mark bridges by class code 0x06xxxx
+    for d in devs.iter_mut() {
+        d.is_bridge = d.class.starts_with("06");
     }
-
-    fn is_ready(&self) -> bool {
-        self.initialised
-    }
-}
-
-/// Owns a set of [`ComponentLifecycle`] implementations and drives them in
-/// dependency order.
-///
-/// The registry only ever sees trait objects (`Box<dyn ComponentLifecycle>`),
-/// so any component — including components from other repositories — can be
-/// composed without the registry knowing their concrete types (dependency
-/// inversion). `init_all` topologically sorts by declared dependencies and
-/// `shutdown_all` tears down in reverse order; both fail fast on missing
-/// dependencies or cycles rather than booting a half-wired system.
-#[derive(Default)]
-pub struct ComponentRegistry {
-    /// name -> component instance
-    components: std::collections::BTreeMap<String, Box<dyn ComponentLifecycle>>,
-    /// name -> names this component declared it depends on
-    dependencies: std::collections::BTreeMap<String, Vec<String>>,
-}
-
-impl ComponentRegistry {
-    /// Create an empty registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Register `component` under `name`.
-    ///
-    /// `depends_on` lists the *names* of other components that must be
-    /// initialised first. Dependencies may be registered after this call —
-    /// ordering is resolved lazily by [`ComponentRegistry::init_all`].
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        depends_on: &[&str],
-        component: impl ComponentLifecycle + 'static,
-    ) -> ComponentResult<()> {
-        let name = name.into();
-        if self.components.contains_key(&name) {
-            return Err(ComponentError::Duplicate(name));
-        }
-        self.dependencies.insert(
-            name.clone(),
-            depends_on.iter().map(|d| (*d).to_string()).collect(),
-        );
-        self.components.insert(name, Box::new(component));
-        Ok(())
-    }
-
-    /// Borrow a registered component by name.
-    pub fn get(&self, name: &str) -> Option<&dyn ComponentLifecycle> {
-        self.components.get(name).map(|c| c.as_ref())
-    }
-
-    /// Number of registered components.
-    pub fn len(&self) -> usize {
-        self.components.len()
-    }
-
-    /// Whether the registry is empty.
-    pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
-    }
-
-    /// Compute dependency-safe init order via DFS with cycle detection.
-    fn init_order(&self) -> ComponentResult<Vec<String>> {
-        let mut order = Vec::with_capacity(self.components.len());
-        let mut state: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new(); // 0=unvisited 1=in-stack 2=done
-
-        fn visit<'a>(
-            name: &'a str,
-            deps: &'a std::collections::BTreeMap<String, Vec<String>>,
-            state: &mut std::collections::BTreeMap<&'a str, u8>,
-            order: &mut Vec<String>,
-        ) -> ComponentResult<()> {
-            match state.get(name).copied().unwrap_or(0) {
-                2 => return Ok(()),
-                1 => return Err(ComponentError::DependencyCycle(name.to_string())),
-                _ => {}
-            }
-            state.insert(name, 1);
-            if let Some(list) = deps.get(name) {
-                for dep in list {
-                    if !deps.contains_key(dep) {
-                        return Err(ComponentError::MissingDependency {
-                            component: name.to_string(),
-                            dep: dep.clone(),
-                        });
-                    }
-                    visit(dep, deps, state, order)?;
-                }
-            }
-            state.insert(name, 2);
-            order.push(name.to_string());
-            Ok(())
-        }
-
-        for name in self.components.keys() {
-            visit(name, &self.dependencies, &mut state, &mut order)?;
-        }
-        Ok(order)
-    }
-
-    /// Initialise every component in dependency order.
-    ///
-    /// Fails fast: if any component fails to init, already-initialised
-    /// components are shut down (reverse order) before the error returns,
-    /// so the registry never reports a half-ready fleet.
-    pub fn init_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut done = 0usize;
-        for name in &order {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.init() {
-                    // Roll back what we started, newest first.
-                    for prev in order[..done].iter().rev() {
-                        if let Some(p) = self.components.get_mut(prev) {
-                            let _ = p.shutdown();
-                        }
-                    }
-                    return Err(e);
-                }
-                done += 1;
-            }
-        }
-        Ok(())
-    }
-
-    /// Shut down every component in reverse dependency order.
-    ///
-    /// Individual shutdown failures are collected and reported as
-    /// [`ComponentError::Unsupported`]; shutdown is best-effort because a
-    /// component may already be partially torn down.
-    pub fn shutdown_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut first_err = None;
-        for name in order.iter().rev() {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.shutdown() {
-                    if first_err.is_none() {
-                        first_err = Some(e);
+    // Parent derivation: PCI topology — a device's parent is the bridge
+    // whose secondary bus matches. Without kernel topology files we
+    // approximate: parent = nearest slot prefix isn't valid for PCI.
+    // Real sysfs exposes this via device path; read the 'device' symlink
+    // chain is heavy. Instead use /sys/bus/pci/devices/<slot>/../.. names:
+    // each device dir's canonical path contains parent device dirs.
+    let slots: std::collections::HashSet<String> = devs.iter().map(|d| d.slot.clone()).collect();
+    for d in devs.iter_mut() {
+        // The parent bridge device is the one whose slot, when its
+        // secondary_bus equals this device's bus. We don't parse config
+        // space; fallback: no parent (flat list, still correct info).
+        // But we CAN detect via canonical path component matching a slot.
+        if let Ok(canon) = fs::canonicalize(devices_dir.join(&d.slot)) {
+            // walk ancestors looking for a component equal to a known slot
+            let mut cur = canon.parent().map(|p| p.to_path_buf());
+            while let Some(p) = cur {
+                if let Some(name) = p.file_name().map(|s| s.to_string_lossy().to_string()) {
+                    if slots.contains(&name) && name != d.slot {
+                        d.parent = Some(name);
+                        break;
                     }
                 }
+                cur = p.parent().map(|p| p.to_path_buf());
             }
         }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
     }
+    devs.sort_by(|a, b| a.slot.cmp(&b.slot));
+    Ok(devs)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Arrange-Act-Assert
-    #[test]
-    fn init_marks_component_ready() {
-        // Arrange
-        let mut c = Component::new();
-        assert!(!c.is_ready());
-
-        // Act
-        c.init().unwrap();
-
-        // Assert
-        assert!(c.is_ready());
-    }
-
-    #[test]
-    fn run_requires_init() {
-        // Arrange
-        let c = Component::new();
-
-        // Act
-        let res = c.run();
-
-        // Assert
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn shutdown_resets_readiness() {
-        // Arrange
-        let mut c = Component::new();
-        c.init().unwrap();
-        assert!(c.is_ready());
-
-        // Act
-        c.shutdown().unwrap();
-
-        // Assert
-        assert!(!c.is_ready());
-        assert!(c.run().is_err());
-    }
-
-    // Polymorphism: any ComponentLifecycle can be driven through the trait.
-    #[test]
-    fn lifecycle_works_through_trait_object() {
-        // Arrange
-        let mut c: Box<dyn ComponentLifecycle> = Box::new(Component::new());
-
-        // Act + Assert
-        assert!(!c.is_ready());
-        c.init().unwrap();
-        assert!(c.is_ready());
-        c.run().unwrap();
-        c.shutdown().unwrap();
-        assert!(!c.is_ready());
-    }
-
-    // ── ComponentRegistry ────────────────────────────────────────────────────
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// Test double that records lifecycle calls into a shared log.
-    struct RecordingComponent {
-        log: Rc<RefCell<Vec<String>>>,
-        tag: &'static str,
-        fail_init: bool,
-    }
-
-    impl RecordingComponent {
-        fn new(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: false,
-            }
+/// Ordered tree (depth-first) for `-t`.
+pub fn tree_order(devs: &[PciDevice]) -> Vec<(usize, &PciDevice)> {
+    let slots: std::collections::HashSet<&str> = devs.iter().map(|d| d.slot.as_str()).collect();
+    let mut children: BTreeMap<String, Vec<&PciDevice>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for d in devs {
+        match &d.parent {
+            Some(p) if slots.contains(p.as_str()) => children.entry(p.clone()).or_default().push(d),
+            _ => roots.push(d),
         }
-        fn failing(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: true,
+    }
+    for v in children.values_mut() {
+        v.sort_by(|a, b| a.slot.cmp(&b.slot));
+    }
+    roots.sort_by(|a, b| a.slot.cmp(&b.slot));
+    let mut out = Vec::new();
+    fn walk<'a>(d: &'a PciDevice, depth: usize, children: &BTreeMap<String, Vec<&'a PciDevice>>, out: &mut Vec<(usize, &'a PciDevice)>) {
+        out.push((depth, d));
+        if let Some(kids) = children.get(&d.slot) {
+            for k in kids {
+                walk(k, depth + 1, children, out);
             }
         }
     }
-
-    impl ComponentLifecycle for RecordingComponent {
-        fn init(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("init:{}", self.tag));
-            if self.fail_init {
-                return Err(ComponentError::Unsupported("forced init failure"));
-            }
-            Ok(())
-        }
-        fn run(&self) -> ComponentResult<()> {
-            Ok(())
-        }
-        fn shutdown(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("shutdown:{}", self.tag));
-            Ok(())
-        }
-        fn is_ready(&self) -> bool {
-            true
-        }
+    for r in roots {
+        walk(r, 0, &children, &mut out);
     }
-
-    #[test]
-    fn registry_inits_in_dependency_order() {
-        // Arrange — consumer registered BEFORE its dependency to prove
-        // ordering comes from declarations, not registration sequence.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::new("consumer", &log),
-        )
-        .unwrap();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-
-        // Act
-        reg.init_all().unwrap();
-
-        // Assert
-        assert_eq!(
-            *log.borrow(),
-            vec!["init:provider".to_string(), "init:consumer".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_shutdown_runs_in_reverse_order() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("a", &[], RecordingComponent::new("a", &log))
-            .unwrap();
-        reg.register("b", &["a"], RecordingComponent::new("b", &log))
-            .unwrap();
-        reg.init_all().unwrap();
-        log.borrow_mut().clear();
-
-        // Act
-        reg.shutdown_all().unwrap();
-
-        // Assert — b depends on a, so b shuts down first
-        assert_eq!(
-            *log.borrow(),
-            vec!["shutdown:b".to_string(), "shutdown:a".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_rejects_missing_dependency() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("app", &["ghost"], RecordingComponent::new("app", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::MissingDependency { .. })));
-    }
-
-    #[test]
-    fn registry_rejects_dependency_cycle() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("x", &["y"], RecordingComponent::new("x", &log))
-            .unwrap();
-        reg.register("y", &["x"], RecordingComponent::new("y", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::DependencyCycle(_))));
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_names() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("dup", &[], RecordingComponent::new("dup", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.register("dup", &[], RecordingComponent::new("dup2", &log));
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::Duplicate(_))));
-    }
-
-    #[test]
-    fn registry_rolls_back_partial_init_on_failure() {
-        // Arrange — provider inits fine, consumer fails: provider must be
-        // shut down so the fleet is not left half-ready.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::failing("consumer", &log),
-        )
-        .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(res.is_err());
-        assert_eq!(
-            *log.borrow(),
-            vec![
-                "init:provider".to_string(),
-                "init:consumer".to_string(),
-                "shutdown:provider".to_string(),
-            ]
-        );
-    }
+    out
 }

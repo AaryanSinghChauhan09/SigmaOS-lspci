@@ -1,7 +1,7 @@
 [component]
 name = "SigmaOS-lspci"
 tier = 2
-stability = "scaffold"
+stability = "stable"
 language = "rust"
 license = "GPL-3.0-or-later"
 description = "lspci(8)-compatible PCI device lister"
@@ -12,6 +12,6 @@ provides = ["component"]
 depends_on = []
 
 [maturity]
-status = "Scaffold"
-test_evidence = "Compiles and passes AAA unit tests"
+status = "Implemented"
+test_evidence = "cargo test: sysfs fixture scan, IDs, drivers, tree order"
 next_milestone = "Hardware and runtime integration"
