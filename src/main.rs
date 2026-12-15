@@ -32,8 +32,14 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "-h" | "--help" => { print!("{USAGE}"); return ExitCode::SUCCESS; }
-            "-V" | "--version" => { println!("lspci 0.1.0 (SigmaOS)"); return ExitCode::SUCCESS; }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-V" | "--version" => {
+                println!("lspci 0.1.0 (SigmaOS)");
+                return ExitCode::SUCCESS;
+            }
             "-t" | "--tree" => tree = true,
             "-v" => verbose = 1,
             "-vv" => verbose = 2,
@@ -43,22 +49,34 @@ fn main() -> ExitCode {
             "-m" | "--machine" => machine = true,
             "-s" | "--show" => show = args.next(),
             "-d" | "--dump" => {}
-            _ if a.starts_with('-') => { eprintln!("lspci: invalid option: {a}"); return ExitCode::from(1); }
+            _ if a.starts_with('-') => {
+                eprintln!("lspci: invalid option: {a}");
+                return ExitCode::from(1);
+            }
             _ => {}
         }
     }
     let dir = PathBuf::from("/sys/bus/pci/devices");
     let devs = match scan(&dir) {
         Ok(d) => d,
-        Err(e) => { eprintln!("lspci: {e}"); return ExitCode::from(1); }
+        Err(e) => {
+            eprintln!("lspci: {e}");
+            return ExitCode::from(1);
+        }
     };
     let devs: Vec<PciDevice> = match &show {
-        Some(sel) => devs.into_iter().filter(|d| d.slot.contains(sel.as_str())).collect(),
+        Some(sel) => devs
+            .into_iter()
+            .filter(|d| d.slot.contains(sel.as_str()))
+            .collect(),
         None => devs,
     };
     if machine {
         for d in &devs {
-            println!("{} \"{}\" \"{}\" \"{}\"", d.slot, d.class, d.vendor_device, d.subsystem);
+            println!(
+                "{} \"{}\" \"{}\" \"{}\"",
+                d.slot, d.class, d.vendor_device, d.subsystem
+            );
         }
         return ExitCode::SUCCESS;
     }

@@ -47,7 +47,10 @@ pub struct PciDevice {
 }
 
 fn read_trim(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn read_hex4(path: &Path) -> Option<String> {
@@ -72,7 +75,13 @@ pub fn scan(devices_dir: &Path) -> ComponentResult<Vec<PciDevice>> {
         let dir = ent.path();
         let vendor = read_hex4(&dir.join("vendor")).unwrap_or_else(|| "0000".into());
         let device = read_hex4(&dir.join("device")).unwrap_or_else(|| "0000".into());
-        let class = read_trim(&dir.join("class")).map(|c| c.trim_start_matches("0x").trim_start_matches("0X").to_string()).unwrap_or_else(|| "000000".into());
+        let class = read_trim(&dir.join("class"))
+            .map(|c| {
+                c.trim_start_matches("0x")
+                    .trim_start_matches("0X")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "000000".into());
         let subsys_vendor = read_hex4(&dir.join("subsystem_vendor")).unwrap_or_default();
         let subsys_device = read_hex4(&dir.join("subsystem_device")).unwrap_or_default();
         // driver: /driver symlink target basename
@@ -80,25 +89,33 @@ pub fn scan(devices_dir: &Path) -> ComponentResult<Vec<PciDevice>> {
             .ok()
             .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
-        let numa = read_trim(&dir.join("numa_node")).and_then(|s| s.parse().ok()).unwrap_or(-1);
+        let numa = read_trim(&dir.join("numa_node"))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(-1);
         // devfn: last hex digit(s) after '.'
-        let devfn = slot.rsplit('.').next().and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(0);
+        let devfn = slot
+            .rsplit('.')
+            .next()
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+            .unwrap_or(0);
         // parent: resolve 'parent' isn't in sysfs devices dir; derive from
         // slot hierarchy isn't trivial — use device path depth via read_link.
-        let parent = fs::canonicalize(dir.join(".."))
-            .ok()
-            .and_then(|p| {
-                // parent device dir is two levels up in device path for
-                // functions; approximate via the 'device' symlink chain is
-                // complex — use slot prefix matching later instead.
-                let _ = p;
-                None::<String>
-            });
+        let parent = fs::canonicalize(dir.join("..")).ok().and_then(|p| {
+            // parent device dir is two levels up in device path for
+            // functions; approximate via the 'device' symlink chain is
+            // complex — use slot prefix matching later instead.
+            let _ = p;
+            None::<String>
+        });
         devs.push(PciDevice {
             slot: slot.clone(),
             class,
             vendor_device: format!("{vendor}:{device}"),
-            subsystem: if subsys_vendor.is_empty() { String::new() } else { format!("{subsys_vendor}:{subsys_device}") },
+            subsystem: if subsys_vendor.is_empty() {
+                String::new()
+            } else {
+                format!("{subsys_vendor}:{subsys_device}")
+            },
             driver,
             numa_node: numa,
             parent,
@@ -156,7 +173,12 @@ pub fn tree_order(devs: &[PciDevice]) -> Vec<(usize, &PciDevice)> {
     }
     roots.sort_by(|a, b| a.slot.cmp(&b.slot));
     let mut out = Vec::new();
-    fn walk<'a>(d: &'a PciDevice, depth: usize, children: &BTreeMap<String, Vec<&'a PciDevice>>, out: &mut Vec<(usize, &'a PciDevice)>) {
+    fn walk<'a>(
+        d: &'a PciDevice,
+        depth: usize,
+        children: &BTreeMap<String, Vec<&'a PciDevice>>,
+        out: &mut Vec<(usize, &'a PciDevice)>,
+    ) {
         out.push((depth, d));
         if let Some(kids) = children.get(&d.slot) {
             for k in kids {

@@ -3,7 +3,14 @@ use std::fs;
 use std::path::PathBuf;
 
 fn fixture() -> PathBuf {
-    let base = std::env::temp_dir().join(format!("lspci-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let base = std::env::temp_dir().join(format!(
+        "lspci-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
     let _ = fs::remove_dir_all(&base);
     let dir = base.join("devices");
     fs::create_dir_all(&dir).unwrap();
