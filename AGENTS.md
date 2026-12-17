@@ -18,3 +18,7 @@ cargo fmt --check
 - Component manifest: `COMPONENT.toml`. Interconnect: `tools-sigmaos.sh`.
 - NO DEMO & NO STUB — real working code only.
 - Fidelity target: sysfs-derived fields parity with `lspci -nn`.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-lspci-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
