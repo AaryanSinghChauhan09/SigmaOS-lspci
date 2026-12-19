@@ -1,6 +1,6 @@
 ---
 name: sigmaos-lspci-maintenance
-description: Maintain SigmaOS-lspci (system): lspci(8)-compatible PCI device lister
+description: "Maintain SigmaOS-lspci (system): lspci(8)-compatible PCI device lister"
 ---
 
 # SigmaOS-lspci Maintenance & Parity Skill
