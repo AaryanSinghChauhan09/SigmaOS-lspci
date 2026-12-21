@@ -8,7 +8,7 @@ description = "lspci(8)-compatible PCI device lister"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["lspci", "sigmaos-lspci"]
 depends_on = []
 
 [maturity]
