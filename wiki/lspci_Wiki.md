@@ -6,7 +6,7 @@ lspci(8)-compatible PCI device lister
 
 SigmaOS-lspci is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** stable
 
-**Provides:** `component`
+**Provides:** `lspci`, `sigmaos-lspci`
 
 **Depends on:** (none)
 
