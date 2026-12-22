@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  component
+- Provides:  `lspci`, `sigmaos-lspci`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
