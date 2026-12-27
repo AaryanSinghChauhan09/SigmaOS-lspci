@@ -44,7 +44,7 @@ fn scans_pci_devices() {
     let ahci = devs.iter().find(|d| d.slot == "0000:00:1f.2").unwrap();
     assert_eq!(ahci.vendor_device, "8086:2922");
     assert_eq!(ahci.driver, "ahci");
-    assert!(ahci.is_bridge == false);
+    assert!(!ahci.is_bridge);
     let host = devs.iter().find(|d| d.slot == "0000:00:00.0").unwrap();
     assert!(host.is_bridge);
 }

@@ -83,7 +83,7 @@ fn main() -> ExitCode {
     let ordered: Vec<(usize, &PciDevice)> = if tree {
         tree_order(&devs)
     } else {
-        devs.iter().enumerate().map(|(i, d)| (0usize, d)).collect()
+        devs.iter().map(|d| (0usize, d)).collect()
     };
     for (depth, d) in ordered {
         let prefix = "    ".repeat(depth);
