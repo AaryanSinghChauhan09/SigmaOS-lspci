@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: lspci(8)-compatible PCI device lister
- lspci(8)-compatible PCI device lister
+ SigmaOS component: lspci(8)-compatible PCI device lister
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
