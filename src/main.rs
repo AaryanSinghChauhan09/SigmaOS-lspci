@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! lspci — PCI device lister.
 
 use sigmaos_lspci::{scan, tree_order, PciDevice};
