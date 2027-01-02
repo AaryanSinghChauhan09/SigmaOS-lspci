@@ -1,6 +1,7 @@
 ## SigmaOS-lspci
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-lspci — Development Plan
 - [lspci_Wiki](lspci_Wiki.md) — SigmaOS-lspci Component Wiki
 
 ## Fleet
