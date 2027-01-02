@@ -1,0 +1,1 @@
+**SigmaOS-lspci** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-lspci) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-lspci/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
